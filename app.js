@@ -450,7 +450,7 @@
     <div class="quick-grid">
       ${quickItem('seq', 'list', 'violet', '顺序练习', `全部 ${total} 题`)}
       ${quickItem('random', 'shuffle', 'teal', '随机练习', '随机 30 题')}
-      ${quickItem('exam', 'clock', 'amber', '模拟考试', '100题 · 90分')}
+      ${quickItem('exam', 'clock', 'amber', '模拟考试', '100题 · 30分')}
       ${quickItem('wrong', 'target', 'red', '错题重做', wrongSub)}
     </div>
 
@@ -786,7 +786,7 @@
       submitted: false,
       duration: opts.duration || 0,
       startAt: opts.startAt || Date.now(),
-      endsAt: opts.endsAt || (opts.exam ? Date.now() + (opts.duration || 90 * 60000) : 0),
+      endsAt: opts.endsAt || (opts.exam ? Date.now() + (opts.duration || 30 * 60000) : 0),
       c: opts.c,
       t: opts.t,
       scope: opts.scope,
@@ -824,8 +824,8 @@
         </div>
         <div class="exam-status" id="exam-status" hidden>
           <span class="exam-dot"></span>模拟考试
-          <b id="timer">90:00</b>
-          <button class="exam-submit" data-act="submit">交卷</button>
+          <b id="timer">${session.exam ? fmtClock(session.duration || 30 * 60000) : '30:00'}</b>
+          <button class="exam-submit" data-act="submit">结束</button>
         </div>
         <div class="progress-line"><i id="ph-bar"></i></div>
       </header>
@@ -987,17 +987,10 @@
       return;
     }
 
-    if (session.exam) {
-      foot.innerHTML = `
-        <button class="btn btn-secondary btn-compact" data-act="prev" ${session.index === 0 ? 'disabled' : ''}>上一题</button>
-        <button class="btn btn-primary btn-block" data-act="next">${last ? '交卷' : '下一题'}</button>`;
-      return;
-    }
-
     if (checked) {
       foot.innerHTML = `
         <button class="btn btn-secondary btn-compact" data-act="card">答题卡</button>
-        <button class="btn btn-primary btn-block" data-act="next">${last ? '完成练习' : '下一题'}</button>`;
+        <button class="btn btn-primary btn-block" data-act="next">${last ? (session.exam ? '查看成绩' : '完成练习') : '下一题'}</button>`;
       return;
     }
 
@@ -1029,7 +1022,7 @@
       choice = Array.from(set).sort().join('');
     }
     session.answers[q.id] = { choice };
-    if (q.t === 's' && !session.exam) {
+    if (q.t === 's') {
       checkAnswer();
     } else {
       paintOptions();
@@ -1038,12 +1031,13 @@
   }
 
   function checkAnswer() {
-    if (!session || session.exam || session.review) return;
+    if (!session || session.review) return;
     const q = currentQ();
     const a = session.answers[q.id];
     if (!a || !a.choice) return;
     const ok = a.choice === q.a;
     a.ok = ok;
+    a.recorded = true;
     a.ts = Date.now();
     recordAnswer(q, a.choice, ok);
     saveLast();
@@ -1051,7 +1045,7 @@
     paintAnswerSlot();
     renderFooter();
 
-    if (ok && q.t === 's' && store.settings.autoNext && session.index < session.ids.length - 1) {
+    if (ok && q.t === 's' && !session.exam && store.settings.autoNext && session.index < session.ids.length - 1) {
       const token = session.token;
       const idx = session.index;
       setTimeout(() => {
@@ -1128,11 +1122,11 @@
     if (session.exam) {
       if (session.submitted) { closeSession(); return; }
       showModal({
-        title: '退出考试？',
-        body: '本次考试将不作记录，已作答内容不会保存。',
-        confirmText: '退出考试',
+        title: '结束考试？',
+        body: '本次考试将提前结束，未作答按错误计入。已答题目的判分结果会保留。',
+        confirmText: '结束考试',
         danger: true,
-        onConfirm: closeSession,
+        onConfirm: submitExam,
       });
       return;
     }
@@ -1289,8 +1283,8 @@
   }
 
   function examIds() {
-    const singles = shuffle(QS.filter((q) => q.t === 's')).slice(0, 70);
-    const multis = shuffle(QS.filter((q) => q.t === 'm')).slice(0, 30);
+    const singles = shuffle(QS.filter((q) => q.t === 's')).slice(0, 60);
+    const multis = shuffle(QS.filter((q) => q.t === 'm')).slice(0, 40);
     return singles.concat(multis).map((q) => q.id);
   }
 
@@ -1301,12 +1295,12 @@
       title: '模拟考试',
       ids,
       exam: true,
-      duration: 90 * 60000,
+      duration: 30 * 60000,
     });
     if (!ask) { begin(); return; }
     showModal({
       title: '模拟考试',
-      body: `共 ${ids.length} 题（70 单选 + 30 多选），限时 90 分钟。交卷后统一判分，中途退出不作记录。`,
+      body: `共 ${ids.length} 题（60 单选 + 40 多选），限时 30 分钟。每题选完立即判分并显示答案，时间到自动结束。`,
       confirmText: '开始考试',
       onConfirm: begin,
     });
@@ -1346,7 +1340,7 @@
     }
     if (left <= 0) {
       clearTimer();
-      toast('考试时间到，已自动交卷');
+      toast('考试时间到，已自动结束');
       submitExam();
     }
   }
@@ -1354,13 +1348,19 @@
   function requestSubmit() {
     if (!session || !session.exam || session.submitted) return;
     const unanswered = session.ids.filter((id) => !(session.answers[id] && session.answers[id].choice)).length;
+    const pending = session.ids.filter((id) => {
+      const a = session.answers[id];
+      return a && a.choice && typeof a.ok !== 'boolean';
+    }).length;
     const body = unanswered
-      ? `还有 ${unanswered} 题未作答，未答题目将按错误计入。确认交卷？`
-      : '所有题目都已作答，确认交卷并查看成绩？';
+      ? `还有 ${unanswered} 题未作答，未答题目将按错误计入。确认结束考试？`
+      : pending
+        ? `还有 ${pending} 题已选但未确认，将按你的选择判分。确认查看成绩？`
+        : '所有题目都已作答，确认查看成绩？';
     showModal({
-      title: '确认交卷？',
+      title: '结束考试？',
       body,
-      confirmText: '交卷',
+      confirmText: '结束考试',
       onConfirm: submitExam,
     });
   }
@@ -1374,34 +1374,34 @@
     const ids = session.ids;
     let answered = 0;
     let correct = 0;
-    const key = dayKey();
-    const day = store.stats.days[key] || { a: 0, c: 0 };
     const now = Date.now();
 
     ids.forEach((id) => {
       const q = QMAP.get(id);
       const a = session.answers[id] || {};
       const choice = a.choice || '';
-      const ok = !!choice && choice === q.a;
-      const isFirst = !store.progress[id];
-      session.answers[id] = { choice, ok, ts: now };
-      if (choice) {
-        answered++;
-        if (ok) correct++;
-        store.progress[id] = { a: choice, ok: ok ? 1 : 0, ts: now };
-      }
-      if (ok) markRight(id);
-      else markWrong(id, choice, isFirst && !!choice, now);
-    });
+      if (choice) answered++;
 
-    day.a += answered;
-    day.c += correct;
-    store.stats.days[key] = day;
+      if (typeof a.ok === 'boolean' && a.recorded) {
+        session.answers[id] = a;
+        if (a.ok) correct++;
+        return;
+      }
+
+      const ok = !!choice && choice === q.a;
+      if (choice) {
+        recordAnswer(q, choice, ok);
+      } else {
+        markWrong(id, '', false, now);
+      }
+      session.answers[id] = { choice, ok, ts: now, recorded: true, unanswered: !choice };
+      if (ok) correct++;
+    });
 
     const total = ids.length;
     const unanswered = total - answered;
     const score = Math.round((correct / total) * 100);
-    const used = Math.min(session.duration || 90 * 60000, now - session.startAt);
+    const used = Math.min(session.duration || 30 * 60000, now - session.startAt);
     const record = {
       ts: now,
       score,
@@ -1592,22 +1592,21 @@
       return `<button class="ans-cell ${cls}" data-act="jump" data-i="${i}">${i + 1}</button>`;
     }).join('');
 
+    const pending = Math.max(0, answered - ok - bad);
     const legend = session.learn
       ? `<span><i class="legend-dot"></i>背题模式 · 点击题号跳转</span>`
-      : session.exam
-        ? `<span><i class="legend-dot done"></i>已答 ${answered}</span><span><i class="legend-dot"></i>未答 ${ids.length - answered}</span>`
-        : `<span><i class="legend-dot ok"></i>正确 ${ok}</span><span><i class="legend-dot bad"></i>错误 ${bad}</span><span><i class="legend-dot"></i>未答 ${ids.length - answered}</span>`;
+      : `<span><i class="legend-dot ok"></i>正确 ${ok}</span><span><i class="legend-dot bad"></i>错误 ${bad}</span>${pending ? `<span><i class="legend-dot done"></i>已选 ${pending}</span>` : ''}<span><i class="legend-dot"></i>未答 ${ids.length - answered}</span>`;
 
     mountOverlay(`
       <div class="backdrop"></div>
       <div class="sheet" role="dialog" aria-modal="true">
         <div class="sheet-handle"></div>
         <h2>答题卡</h2>
-        <p class="sheet-sub">${session.learn ? '背题模式不记录作答，点击题号可跳转。' : session.exam ? '点击题号可跳转，交卷后统一判分。' : '点击题号可跳转。'}</p>
+        <p class="sheet-sub">${session.learn ? '背题模式不记录作答，点击题号可跳转。' : session.exam ? '每题作答后立即判分，点击题号可跳转。' : '点击题号可跳转。'}</p>
         <div class="answer-legend">${legend}</div>
         <div class="answer-grid">${cells}</div>
         ${session.exam
-          ? `<button class="btn btn-primary btn-block" data-act="submit" style="width:100%">交卷</button>`
+          ? `<button class="btn btn-primary btn-block" data-act="submit" style="width:100%">结束考试</button>`
           : `<button class="btn btn-secondary btn-block" data-act="close-sheet" style="width:100%">${session.learn ? '继续背题' : '继续答题'}</button>`}
       </div>`);
   }
@@ -1830,7 +1829,7 @@
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (!hadController || swReloading) return;
       if (session && session.exam && !session.submitted) {
-        toast('新版本已就绪，交卷后刷新即可');
+        toast('新版本已就绪，结束考试后刷新即可');
         return;
       }
       swReloading = true;
